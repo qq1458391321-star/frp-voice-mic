@@ -113,7 +113,7 @@ cd pc-server
 {
   "host": "0.0.0.0",
   "port": 18765,
-  "token": "AB2CD3EF",
+  "token": "<首次启动自动生成的 8 位 Token>",
   "device_keyword": "CABLE Input",
   "output_sample_rate": 48000,
   "output_channels": 2,
