@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#F4F7F6</color>
+    <color name="card">#FFFFFF</color>
+    <color name="text_primary">#10201C</color>
+    <color name="text_secondary">#5B6B66</color>
+    <color name="brand">#0F766E</color>
+    <color name="brand_dark">#115E59</color>
+    <color name="start_green">#16A34A</color>
+    <color name="stop_red">#DC2626</color>
+    <color name="border">#DDE7E3</color>
+    <color name="status_idle">#94A3B8</color>
+    <color name="status_connecting">#F59E0B</color>
+    <color name="status_streaming">#16A34A</color>
+    <color name="status_error">#DC2626</color>
+    <color name="volume_track">#E6EFEC</color>
+</resources>

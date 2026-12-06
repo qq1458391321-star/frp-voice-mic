@@ -1,0 +1,34 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+logs/
+
+# 本地运行状态与密钥
+config.json
+status.json
+status.json.tmp
+ui_state.json
+ui_state.json.tmp
+
+# Android / Gradle
+.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/backups/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# 构建产物与调试截图
+dist/
+
+# 编辑器与系统
+.idea/
+.vscode/
+*.iml
+Thumbs.db
+.DS_Store

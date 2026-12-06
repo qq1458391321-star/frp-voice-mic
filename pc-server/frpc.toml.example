@@ -1,0 +1,13 @@
+serverAddr = "你的frps公网IP"
+serverPort = 7000
+auth.method = "token"
+auth.token = "你的frps_token"
+
+[[proxies]]
+name = "voice-mic"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 18765
+remotePort = 18765
+transport.useEncryption = true
+transport.useCompression = false

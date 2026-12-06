@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+logs/
+config.json
+status.json
+status.json.tmp
+ui_state.json
+ui_state.json.tmp
