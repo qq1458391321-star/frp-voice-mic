@@ -420,17 +420,16 @@ final class MicStreamController: NSObject, ObservableObject {
         }
 
         pendingSends += 1
-        task.send(.data(frame)) { [weak self] result in
+        task.send(.data(frame)) { [weak self] error in
             DispatchQueue.main.async {
                 guard let self else {
                     return
                 }
                 self.pendingSends = max(0, self.pendingSends - 1)
-                switch result {
-                case .success:
-                    self.sentFrames &+= 1
-                case let .failure(error):
+                if let error {
                     self.handleTransportFailure(error)
+                } else {
+                    self.sentFrames &+= 1
                 }
             }
         }
@@ -454,22 +453,21 @@ final class MicStreamController: NSObject, ObservableObject {
             return
         }
 
-        task.send(.string(text)) { [weak self] result in
+        task.send(.string(text)) { [weak self] error in
             DispatchQueue.main.async {
                 guard let self, self.webSocket === task, self.isActive else {
                     return
                 }
-                switch result {
-                case .success:
-                    self.helloEnqueued = true
-                    if !self.serverConfirmed {
-                        self.phase = .handshaking
-                        self.statusDetail = "WebSocket 已连接，已发送 hello，等待服务端声卡状态。"
-                    }
-                    self.addDiagnostic("hello 已发送，编码 \(settings.codec.rawValue)")
-                case let .failure(error):
+                if let error {
                     self.handleTransportFailure(error)
+                    return
                 }
+                self.helloEnqueued = true
+                if !self.serverConfirmed {
+                    self.phase = .handshaking
+                    self.statusDetail = "WebSocket 已连接，已发送 hello，等待服务端声卡状态。"
+                }
+                self.addDiagnostic("hello 已发送，编码 \(settings.codec.rawValue)")
             }
         }
     }
@@ -505,11 +503,12 @@ final class MicStreamController: NSObject, ObservableObject {
         else {
             return
         }
-        task.send(.string(text)) { [weak self] result in
-            if case let .failure(error) = result {
-                DispatchQueue.main.async {
-                    self?.handleTransportFailure(error)
-                }
+        task.send(.string(text)) { [weak self] error in
+            guard let error else {
+                return
+            }
+            DispatchQueue.main.async {
+                self?.handleTransportFailure(error)
             }
         }
     }
