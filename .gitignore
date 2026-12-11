@@ -23,6 +23,13 @@ android-app/backups/
 *.jks
 *.keystore
 
+# iOS / XcodeGen
+ios-app/build/
+ios-app/DerivedData/
+ios-app/*.xcodeproj/
+ios-app/**/xcuserdata/
+*.ipa
+
 # 构建产物与调试截图
 dist/
 

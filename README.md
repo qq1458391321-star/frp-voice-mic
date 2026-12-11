@@ -1,6 +1,6 @@
 # FRP 无线麦：把手机当 Windows 电脑麦克风
 
-> 通过 WebSocket + frp 把 Android 手机麦克风送到 Windows，解码后写入
+> 通过 WebSocket + frp 把 Android / iPhone 手机麦克风送到 Windows，解码后写入
 > VB-Audio Virtual Cable，微信、会议软件选择 `CABLE Output` 即可使用。
 
 把手机麦克风通过 **frp 的一个 TCP 端口**送到 Windows 电脑，解码后灌入
@@ -15,6 +15,35 @@
                                                                   │
 微信麦克风 ◀── CABLE Output ◀──────────────────────────────────────┘
 ```
+
+## iOS 原生端（GitHub Actions 打包）
+
+仓库已新增纯原生 SwiftUI 工程 `ios-app/`，最低支持 iOS 15，使用
+`AVAudioEngine`、`AVAudioConverter` 和 `URLSessionWebSocketTask`，
+无 SPM / CocoaPods 依赖。它和 Android 端、`pc-server` 使用完全相同的
+WebSocket 鉴权、`hello/ping/pong/status` 文本帧、10 字节二进制帧头及
+IMA-ADPCM 编码。
+
+### 获取未签名 IPA
+
+1. 推送包含 `ios-app/**` 的提交，或打开 GitHub **Actions** 手动运行
+   **Build iOS unsigned IPA**。
+2. 工作流会先在 iPhone 模拟器上运行单元测试，再编译关闭签名的真机 App。
+3. 在运行记录底部下载 `FRPVoiceMic-unsigned-<分支或标签>.zip`，解压得到
+   `FRPVoiceMic-unsigned.ipa`。
+4. 推送 tag 时，如果同名 GitHub Release 已存在，工作流也会自动附加该 IPA。
+
+### 用爱思助手签名安装
+
+1. Windows 打开爱思助手并连接 iPhone。
+2. 进入 **工具箱 → IPA 签名**（部分版本叫“应用签名”）。
+3. 选择 `FRPVoiceMic-unsigned.ipa`，用个人 Apple ID 登录并签名。
+4. 安装后按提示允许 **麦克风** 和 **本地网络**。
+5. 若提示未受信任，到 `设置 → 通用 → VPN 与设备管理` 信任证书；
+   iOS 16+ 如提示开发者模式，到 `设置 → 隐私与安全性 → 开发者模式` 开启并重启。
+
+免费个人 Apple ID 的签名通常 7 天过期，到期需要重新签名。详细使用、
+协议对齐和排障说明见 [ios-app/README.md](ios-app/README.md)。
 
 ## 1. 当前电脑端状态
 
@@ -34,6 +63,12 @@
 ```
 frp-voice-mic/
 ├─ README.md
+├─ .github/workflows/
+│  └─ build-ios-ipa.yml   测试并打包无签名 iOS IPA
+├─ ios-app/
+│  ├─ project.yml         XcodeGen 工程定义
+│  ├─ FRPVoiceMic/        SwiftUI、音频采集、WebSocket、ADPCM
+│  └─ FRPVoiceMicTests/   URL、帧协议、ADPCM 与状态解析测试
 └─ pc-server/
    ├─ server.py          WebSocket 接收、鉴权、单连接接管
    ├─ audio_sink.py      winmm waveOut 输出、抖动缓冲、欠载补静音
@@ -121,7 +156,7 @@ cd pc-server
   "target_buffer_ms": 120,
   "max_buffer_ms": 400,
   "reorder_wait_ms": 0,
-  "fallback_to_default": true
+  "fallback_to_default": false
 }
 ```
 
@@ -130,6 +165,11 @@ cd pc-server
 - `output_sample_rate` 默认 **48000**。这是实测结论：VB-CABLE 在 16 kHz
   输出时存在时钟漂移，积压会持续增长；48 kHz 输出可稳定在约 60–80 ms。
 - `gain` 可在 HUD 运行时改配置文件后重启，或启动时加 `--gain 1.5`。
+- 启动时会先枚举声卡，默认最多尝试 7 次、每次间隔 750 ms，给开机阶段的
+  虚拟声卡留出就绪时间。`fallback_to_default=false` 时未命中目标不会改写到
+  默认扬声器，而是保持 `sink_ok=false` 并显示错误。
+- 如需调整等待时间，可增加 `device_retry_count`（重试次数）和
+  `device_retry_interval_ms`（每次间隔毫秒）；不配置时使用上述默认值。
 
 ## 4. 托盘与控制面板
 
@@ -146,7 +186,8 @@ cd pc-server
   - `退出`
 - 控制面板采用浅色背景、白色圆角卡片和两列信息布局。
 - 面板显示实时音量、延迟、编码、`公网 WSS`/`局域网`、输出声卡名和最近日志。
-- 输出声卡下拉框支持刷新和“应用并重启”，默认会匹配 `CABLE Input` 的完整设备名。
+- 输出声卡下拉框支持刷新和“应用并重启”，默认会匹配 `CABLE Input` 的完整设备名；
+  未命中或异常回退时，托盘和面板会显示红色告警及目标/实际设备。
 - 面板可按住标题栏拖动，位置保存到 `pc-server\ui_state.json`。
 - 标题栏 `—` 和 `×` 只隐藏到托盘，服务继续运行。
 - 标题栏 `□` 在 460×640 和工作区最大化之间切换；最大化后再点一次恢复。
@@ -260,13 +301,17 @@ nginx 只需要增加一个 WebSocket 反代 location：
 
 ```nginx
 location = /voice-mic {
-    proxy_pass http://127.0.0.1:18888;
+    proxy_pass http://127.0.0.1:18888/ws;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
+    proxy_set_header Authorization $http_authorization;
     proxy_read_timeout 3600s;
 }
 ```
+
+这里的 `/ws` 很重要：手机仍填写 `wss://域名/voice-mic`，nginx 会把
+公共路径重写为接收端实际监听的 `/ws`，同时保留 `?token=...` 查询参数。
 
 SSH 反向隧道示例：
 
@@ -292,8 +337,8 @@ ssh -N -R 127.0.0.1:18888:127.0.0.1:18765 user@你的服务器
 电脑 → 手机：
 
 ```json
-{"type":"pong","ts":1730000000000,"server_rms":0.25,"buffer_ms":67,"sink":"CABLE Input (VB-Audio Virtual C"}
-{"type":"status","ok":true,"sink":"CABLE Input (VB-Audio Virtual C","codec":"adpcm"}
+{"type":"pong","ts":1730000000000,"server_rms":0.25,"buffer_ms":67,"ok":true,"sink":"CABLE Input (VB-Audio Virtual C","requested_device":"CABLE Input","actual_device":"CABLE Input (VB-Audio Virtual C","fallback":false}
+{"type":"status","ok":true,"sink":"CABLE Input (VB-Audio Virtual C","sink_ok":true,"requested_device":"CABLE Input","actual_device":"CABLE Input (VB-Audio Virtual C","fallback":false,"codec":"adpcm"}
 ```
 
 - `hello` 只接受 `codec=adpcm|pcm`、`sample_rate=16000`、`channels=1`、
@@ -346,7 +391,11 @@ cd pc-server
 - WebSocket Token 401、`hello/status`、`ping/pong`、单连接接管、
   `hello` 前禁止音频。
 
-本机实测结果：`24 passed`。
+本机实测结果：`44 passed`。
+
+iOS 工程另有 17 项 XCTest，覆盖 URL 拼接、Token 编码、帧头、
+PCM16LE、ADPCM 固定向量与解码、服务端状态 JSON；GitHub Actions 会在
+模拟器上先运行这些测试，再编译真机未签名 App。
 
 ### 8.1 真实回环
 
@@ -378,7 +427,7 @@ cd pc-server
 | 现象 | 处理 |
 |---|---|
 | 系统没有 `CABLE Input/Output` | 重启一次；设备管理器看 `VB-Audio Virtual Cable`；运行 `server.py --list-devices` |
-| HUD 红灯“输出声卡不可用” | 设备名不匹配；改 `device_keyword`，或确认 VB-CABLE 已安装 |
+| HUD 红灯“输出声卡未就绪” | 查看 `sink_error` 和可用设备；确认 VB-CABLE 已启用，并把 `device_keyword` 设为 `CABLE Input` |
 | 手机连不上，HTTP 401 | Token 不一致；检查 `config.json` 和手机端 |
 | 连接后立即 4002 | `hello` 的采样率/声道/帧长不对，必须是 16k/1ch/20ms |
 | 连接后立即 4003 | 先发 `hello`，再发二进制音频 |
@@ -400,8 +449,8 @@ cd pc-server
   `Authorization: Bearer`。
 - 当前只允许 **1 个活跃推流连接**；新连接会接管旧连接。
 - 当前只支持 **16 kHz / 单声道 / 20 ms** 输入；PC 输出默认 48 kHz 立体声。
-- 仅 Windows；输出后端使用 `winmm.dll`，不依赖任何 C 扩展，Python 3.14
-  可直接运行。
+- PC 接收端仅支持 Windows；输出后端使用 `winmm.dll`，不依赖任何 C 扩展，
+  Python 3.14 可直接运行。iOS 端只负责采集、编码和推送，不包含 PC 输出。
 
 ## 11. 后续优化记录
 

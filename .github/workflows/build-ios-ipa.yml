@@ -1,0 +1,151 @@
+name: Build iOS unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios-app/**"
+      - ".github/workflows/build-ios-ipa.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IOS_PROJECT: FRPVoiceMic.xcodeproj
+  IOS_SCHEME: FRPVoiceMic
+
+jobs:
+  build:
+    name: Test and package
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode environment
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: |
+          plutil -lint FRPVoiceMic/Info.plist
+          xcodegen generate --spec project.yml
+
+      - name: Select an available iPhone simulator
+        id: simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          UDID="$(python3 - <<'PY'
+          import json
+          import subprocess
+
+          data = json.loads(
+              subprocess.check_output(
+                  ["xcrun", "simctl", "list", "devices", "available", "-j"],
+                  text=True,
+              )
+          )
+          for runtime in sorted(data.get("devices", {}), reverse=True):
+              if "iOS-" not in runtime:
+                  continue
+              for device in data["devices"][runtime]:
+                  if device.get("isAvailable") and device.get("name", "").startswith("iPhone"):
+                      print(device["udid"])
+                      raise SystemExit(0)
+          raise SystemExit("No available iPhone simulator")
+          PY
+          )"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "Using simulator $UDID"
+
+      - name: Run unit tests
+        working-directory: ios-app
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project "$IOS_PROJECT" \
+            -scheme "$IOS_SCHEME" \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Build unsigned device app
+        working-directory: ios-app
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project "$IOS_PROJECT" \
+            -scheme "$IOS_SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package Payload IPA
+        id: package
+        working-directory: ios-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos \
+            -maxdepth 1 -type d -name 'FRPVoiceMic.app' -print -quit)"
+          test -n "$APP_PATH"
+
+          find "$APP_PATH" -type d -name '_CodeSignature' -prune -exec rm -rf {} +
+          find "$APP_PATH" -type f -name 'embedded.mobileprovision' -delete
+          codesign --remove-signature "$APP_PATH/FRPVoiceMic" 2>/dev/null || true
+
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          (
+            cd build/ipa
+            /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload \
+              ../FRPVoiceMic-unsigned.ipa
+          )
+
+          test -f build/FRPVoiceMic-unsigned.ipa
+          unzip -l build/FRPVoiceMic-unsigned.ipa
+          SAFE_REF="$(printf '%s' "$GITHUB_REF_NAME" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')"
+          ARTIFACT_NAME="FRPVoiceMic-unsigned-${SAFE_REF:0:80}"
+          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=build/FRPVoiceMic-unsigned.ipa" >> "$GITHUB_OUTPUT"
+          echo "Packaged $ARTIFACT_NAME"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: ios-app/${{ steps.package.outputs.ipa_path }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Attach IPA to existing tag release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ios-app
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" \
+              build/FRPVoiceMic-unsigned.ipa --clobber
+          else
+            echo "No GitHub Release exists for $GITHUB_REF_NAME; artifact upload is still available."
+          fi
