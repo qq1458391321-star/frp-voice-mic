@@ -14,6 +14,7 @@ import threading
 import time
 from array import array
 from ctypes import wintypes
+from dataclasses import dataclass
 from typing import Any
 
 from codec import pcm_rms
@@ -28,6 +29,8 @@ CALLBACK_NULL = 0
 WHDR_DONE = 0x00000001
 WAVE_MAPPER = (1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 1
 MMSYSERR_NOERROR = 0
+DEVICE_RETRY_COUNT = 6
+DEVICE_RETRY_INTERVAL_MS = 750
 
 
 class WAVEFORMATEX(ctypes.Structure):
@@ -128,6 +131,17 @@ def _mm_error(code: int) -> str:
     return str(code)
 
 
+@dataclass(frozen=True)
+class OutputRoute:
+    device_id: int
+    device_name: str
+    requested_device: str
+    fallback: bool
+    ok: bool
+    error: str
+    available_devices: tuple[str, ...] = ()
+
+
 def list_output_devices() -> list[dict[str, Any]]:
     devices: list[dict[str, Any]] = []
     count = int(winmm.waveOutGetNumDevs())
@@ -146,6 +160,79 @@ def list_output_devices() -> list[dict[str, Any]]:
             }
         )
     return devices
+
+
+def resolve_output_route(
+    device_keyword: str,
+    *,
+    fallback_to_default: bool = False,
+    retry_count: int = DEVICE_RETRY_COUNT,
+    retry_interval_ms: int = DEVICE_RETRY_INTERVAL_MS,
+) -> OutputRoute:
+    requested = str(device_keyword)
+    attempts = max(0, int(retry_count)) + 1
+    interval_s = max(0.0, float(retry_interval_ms) / 1000.0)
+    devices: list[dict[str, Any]] = []
+
+    for attempt in range(1, attempts + 1):
+        devices = list_output_devices()
+        match = next(
+            (
+                item
+                for item in devices
+                if requested and requested.casefold() in item["name"].casefold()
+            ),
+            None,
+        )
+        if match is not None:
+            if attempt > 1:
+                log.info(
+                    "输出设备 %r 在第 %d/%d 次枚举后就绪: %s",
+                    requested,
+                    attempt,
+                    attempts,
+                    match["name"],
+                )
+            return OutputRoute(
+                device_id=int(match["index"]),
+                device_name=str(match["name"]),
+                requested_device=requested,
+                fallback=False,
+                ok=True,
+                error="",
+                available_devices=tuple(str(item["name"]) for item in devices),
+            )
+        if attempt < attempts:
+            log.warning(
+                "未找到目标输出设备 %r（第 %d/%d 次），%.2f 秒后重试",
+                requested,
+                attempt,
+                attempts,
+                interval_s,
+            )
+            if interval_s > 0:
+                time.sleep(interval_s)
+
+    available = tuple(str(item["name"]) for item in devices)
+    message = (
+        f"未找到目标输出设备 {requested!r}；可用输出设备: "
+        + (", ".join(available) if available else "无")
+    )
+    if fallback_to_default:
+        message += "；已明确回退到默认输出设备，但不会视为目标声卡就绪"
+        log.warning(message)
+        return OutputRoute(
+            device_id=int(WAVE_MAPPER),
+            device_name="默认输出设备 (WAVE_MAPPER)",
+            requested_device=requested,
+            fallback=True,
+            ok=False,
+            error=message,
+            available_devices=available,
+        )
+
+    log.error(message)
+    raise AudioSinkError(message)
 
 
 def _open_wave_out(device_id: int, rate: int, channels: int) -> ctypes.c_void_p:
@@ -173,7 +260,7 @@ def _open_wave_out(device_id: int, rate: int, channels: int) -> ctypes.c_void_p:
 
 
 class AudioSink:
-    ok = True
+    ok = False
 
     def __init__(
         self,
@@ -184,9 +271,14 @@ class AudioSink:
         target_buffer_ms: int = 60,
         max_buffer_ms: int = 200,
         reorder_wait_ms: int = 25,
-        fallback_to_default: bool = True,
+        fallback_to_default: bool = False,
+        device_retry_count: int = DEVICE_RETRY_COUNT,
+        device_retry_interval_ms: int = DEVICE_RETRY_INTERVAL_MS,
     ) -> None:
         self.requested_keyword = device_keyword
+        self.requested_device = device_keyword
+        self.actual_device = ""
+        self.fallback = False
         self.gain = max(0.0, min(8.0, float(gain)))
         self.target_buffer_ms = int(target_buffer_ms)
         self.max_buffer_ms = int(max_buffer_ms)
@@ -213,26 +305,23 @@ class AudioSink:
         self._handle: ctypes.c_void_p | None = None
         self._thread: threading.Thread | None = None
 
-        devices = list_output_devices()
-        match = next(
-            (
-                item
-                for item in devices
-                if device_keyword and device_keyword.casefold() in item["name"].casefold()
-            ),
-            None,
+        route = resolve_output_route(
+            device_keyword,
+            fallback_to_default=fallback_to_default,
+            retry_count=device_retry_count,
+            retry_interval_ms=device_retry_interval_ms,
         )
-        if match is not None:
-            self.device_id = int(match["index"])
-            self.device_name = str(match["name"])
-        elif fallback_to_default:
-            self.device_id = int(WAVE_MAPPER)
-            self.device_name = "默认输出设备 (WAVE_MAPPER)"
-            log.warning("未找到设备关键词 %r，回退到默认输出设备", device_keyword)
-        else:
-            raise AudioSinkError(
-                f"未找到输出设备 {device_keyword!r}；可用设备: "
-                + ", ".join(item["name"] for item in devices)
+        self.device_id = route.device_id
+        self.device_name = route.device_name
+        self.actual_device = route.device_name
+        self.fallback = route.fallback
+        self.ok = route.ok
+        self._error = route.error
+        if self.fallback:
+            log.warning(
+                "输出声卡处于异常回退: requested=%r actual=%r",
+                self.requested_device,
+                self.actual_device,
             )
 
         candidates: list[tuple[int, int]] = []
@@ -383,6 +472,7 @@ class AudioSink:
         )
         if rc != MMSYSERR_NOERROR:
             self._error = f"waveOutWrite failed: {_mm_error(rc)}"
+            self.ok = False
             log.error(self._error)
             return False
         self._inflight.append(header)
@@ -428,6 +518,7 @@ class AudioSink:
                     time.sleep(0.004)
             except Exception as exc:
                 self._error = f"writer loop failed: {exc}"
+                self.ok = False
                 log.exception("waveOut writer loop failed")
                 break
 
@@ -480,8 +571,11 @@ class AudioSink:
     def stats(self) -> dict[str, Any]:
         with self._lock:
             return {
-                "ok": True,
+                "ok": self.ok,
                 "device": self.device_name,
+                "requested_device": self.requested_device,
+                "actual_device": self.actual_device,
+                "fallback": self.fallback,
                 "sample_rate": self.sample_rate,
                 "channels": self.channels,
                 "gain": self.gain,
@@ -532,8 +626,17 @@ class AudioSink:
 class NullSink:
     ok = False
 
-    def __init__(self, error: str = "未找到输出设备") -> None:
+    def __init__(
+        self,
+        error: str = "未找到输出设备",
+        *,
+        requested_device: str = "",
+        fallback: bool = False,
+    ) -> None:
         self.device_name = "未找到输出设备"
+        self.requested_device = requested_device
+        self.actual_device = self.device_name
+        self.fallback = fallback
         self.sample_rate = 16000
         self.channels = 2
         self.gain = 1.0
@@ -566,6 +669,9 @@ class NullSink:
         return {
             "ok": False,
             "device": self.device_name,
+            "requested_device": self.requested_device,
+            "actual_device": self.actual_device,
+            "fallback": self.fallback,
             "sample_rate": self.sample_rate,
             "channels": self.channels,
             "gain": self.gain,
@@ -585,17 +691,29 @@ class NullSink:
 
 
 def create_sink(config: dict[str, Any]) -> AudioSink | NullSink:
+    device_keyword = str(config.get("device_keyword", "CABLE Input"))
+    fallback_to_default = bool(config.get("fallback_to_default", False))
     try:
         return AudioSink(
-            device_keyword=str(config.get("device_keyword", "CABLE Input")),
+            device_keyword=device_keyword,
             sample_rate=int(config.get("output_sample_rate", 48000)),
             channels=int(config.get("output_channels", 2)),
             gain=float(config.get("gain", 1.0)),
             target_buffer_ms=int(config.get("target_buffer_ms", 120)),
             max_buffer_ms=int(config.get("max_buffer_ms", 400)),
             reorder_wait_ms=int(config.get("reorder_wait_ms", 0)),
-            fallback_to_default=bool(config.get("fallback_to_default", True)),
+            fallback_to_default=fallback_to_default,
+            device_retry_count=int(
+                config.get("device_retry_count", DEVICE_RETRY_COUNT)
+            ),
+            device_retry_interval_ms=int(
+                config.get("device_retry_interval_ms", DEVICE_RETRY_INTERVAL_MS)
+            ),
         )
     except Exception as exc:
-        log.exception("输出声卡初始化失败")
-        return NullSink(str(exc))
+        log.error("输出声卡初始化失败: %s", exc)
+        return NullSink(
+            str(exc),
+            requested_device=device_keyword,
+            fallback=fallback_to_default,
+        )

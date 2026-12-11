@@ -22,6 +22,15 @@ def test_tray_state_sink_error_wins():
     assert "输出声卡不可用" in state["title"]
 
 
+def test_tray_state_explicit_fallback_is_alerted():
+    state = tray_presentation(
+        {"connected": True, "buffer_ms": 80, "fallback": True},
+        False,
+    )
+    assert state["color"] == "red"
+    assert "已回退默认声卡" in state["title"]
+
+
 def test_tray_state_stopped_is_gray():
     state = tray_presentation(
         {"service_state": "stopped", "connected": False},

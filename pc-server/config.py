@@ -19,7 +19,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "target_buffer_ms": 120,
     "max_buffer_ms": 400,
     "reorder_wait_ms": 0,
-    "fallback_to_default": True,
+    "fallback_to_default": False,
 }
 
 

@@ -21,7 +21,7 @@ from PIL import Image, ImageTk
 import service_control
 import ui_state
 from audio_sink import list_output_devices
-from config import mask_token, save_config
+from config import load_config, mask_token, save_config
 from desktop_service import ServiceController
 from frp_template import frpc_config_text
 from server import build_arg_parser, load_and_override, main as server_main, setup_logging
@@ -1061,6 +1061,8 @@ class Hud:
         state = str(snapshot.get("service_state") or "stopped")
         connected = bool(snapshot.get("connected"))
         sink_ok = bool(snapshot.get("sink_ok"))
+        fallback = bool(snapshot.get("fallback"))
+        requested_device = str(snapshot.get("requested_device") or "")
         rms = float(snapshot.get("rms", 0.0))
         buffer_ms = float(snapshot.get("buffer_ms", 0.0))
         codec = str(snapshot.get("codec") or "").upper()
@@ -1082,7 +1084,7 @@ class Hud:
         elif not sink_ok:
             dot_color = STATUS_ERROR
             icon_key = "red"
-            status = "输出声卡不可用"
+            status = "输出声卡已异常回退" if fallback else "输出声卡未就绪"
         elif connected:
             dot_color = STATUS_OK
             icon_key = "green"
@@ -1101,8 +1103,14 @@ class Hud:
             )
         else:
             self.latency_label.configure(text="延迟 —", fg=SECONDARY)
+        if fallback:
+            sink_text = f"已回退：{sink or '—'}（目标：{requested_device or '—'}）"
+        elif not sink_ok and state == "running":
+            sink_text = f"未就绪：{requested_device or sink or '—'}"
+        else:
+            sink_text = f"当前：{sink or '—'}"
         self.sink_label.configure(
-            text=f"当前：{sink or '—'}",
+            text=sink_text,
             fg=SECONDARY if sink_ok or state in ("stopped", "stopping") else STATUS_ERROR,
         )
 
@@ -1330,10 +1338,25 @@ class DesktopShell:
             )
 
     def request_device_change(self, device_name: str) -> None:
+        previous_config = dict(self.config)
+        try:
+            latest_config = load_config(self.config_path)
+        except Exception:
+            latest_config = dict(self.config)
+        self.config.clear()
+        self.config.update(latest_config)
         previous = str(self.config.get("device_keyword", ""))
         if device_name == previous:
-            self.hud._toast("当前已经是这个输出声卡")
-            return
+            if not self.service.is_running:
+                self.hud._toast("当前已经是这个输出声卡")
+                return
+            snapshot = self.service.snapshot()
+            if (
+                str(snapshot.get("requested_device") or "") == device_name
+                and bool(snapshot.get("sink_ok"))
+            ):
+                self.hud._toast("当前已经是这个输出声卡")
+                return
         if self.service.is_running:
             if not messagebox.askyesno(
                 "切换输出声卡",
@@ -1352,9 +1375,24 @@ class DesktopShell:
             service_control.ensure_tunnel()
             self.hud.refresh_devices()
             self.hud.refresh_once()
+            snapshot = self.service.snapshot()
+            if not snapshot.get("sink_ok"):
+                messagebox.showwarning(
+                    "输出声卡异常",
+                    str(
+                        snapshot.get("sink_error")
+                        or "目标输出声卡未就绪，请检查 VB-Cable 或重新选择设备。"
+                    ),
+                    parent=self.root,
+                )
+                return
             self.hud._toast("输出声卡已切换")
             return
-        self.config["device_keyword"] = previous
+        self.config.clear()
+        self.config.update(previous_config)
+        self.config["fallback_to_default"] = latest_config.get(
+            "fallback_to_default", False
+        )
         save_config(self.config_path, self.config)
         self.service.start()
         service_control.ensure_tunnel()

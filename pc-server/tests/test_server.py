@@ -78,17 +78,22 @@ def test_hello_status_ping_pong_and_frames():
                 )
             )
             status = json.loads(await ws.recv())
-            assert status == {
-                "type": "status",
-                "ok": False,
-                "sink": "未找到输出设备",
-                "codec": "adpcm",
-            }
+            assert status["type"] == "status"
+            assert status["ok"] is False
+            assert status["sink"] == "未找到输出设备"
+            assert status["sink_ok"] is False
+            assert status["requested_device"] == "CABLE Input"
+            assert status["actual_device"] == "未找到输出设备"
+            assert status["fallback"] is False
+            assert status["sink_error"] == "test"
+            assert status["codec"] == "adpcm"
             await ws.send(json.dumps({"type": "ping", "ts": 123456}))
             pong = json.loads(await ws.recv())
             assert pong["type"] == "pong"
             assert pong["ts"] == 123456
             assert pong["buffer_ms"] == 0
+            assert pong["requested_device"] == "CABLE Input"
+            assert pong["fallback"] is False
             await ws.send(encode_adpcm_frame(make_sine(320), seq=1))
             await asyncio.sleep(0.05)
             assert app.state.snapshot()["frames"] == 1

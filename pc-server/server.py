@@ -80,6 +80,10 @@ class ServerState:
         self.buffer_ms = 0.0
         self.sink = ""
         self.sink_ok = False
+        self.requested_device = ""
+        self.actual_device = ""
+        self.fallback = False
+        self.sink_error = ""
         self.frames = 0
         self.bytes = 0
         self.last_seq: int | None = None
@@ -109,6 +113,10 @@ class ServerState:
                 "buffer_ms": self.buffer_ms,
                 "sink": self.sink,
                 "sink_ok": self.sink_ok,
+                "requested_device": self.requested_device,
+                "actual_device": self.actual_device,
+                "fallback": self.fallback,
+                "sink_error": self.sink_error,
                 "frames": self.frames,
                 "bytes": self.bytes,
                 "last_seq": self.last_seq,
@@ -132,10 +140,10 @@ class ServerApp:
         self.port = int(config.get("port", 18765))
         self.sink = sink if sink is not None else create_sink(config)
         self.state = state or ServerState()
+        sink_fields = self._sink_fields()
         self.state.update(
-            sink=self.sink.device_name,
-            sink_ok=bool(self.sink.ok),
-            last_error="" if self.sink.ok else str(getattr(self.sink, "_error", "")),
+            **sink_fields,
+            last_error=sink_fields["sink_error"],
         )
         self._server: Any | None = None
         self._active: ServerConnection | None = None
@@ -238,17 +246,37 @@ class ServerApp:
     def wait_started(self, timeout: float = 5.0) -> bool:
         return self._started.wait(timeout)
 
+    def _sink_fields(self) -> dict[str, Any]:
+        requested = str(
+            getattr(self.sink, "requested_device", "")
+            or self.config.get("device_keyword", "")
+        )
+        actual = str(
+            getattr(self.sink, "actual_device", "") or self.sink.device_name
+        )
+        fallback = bool(getattr(self.sink, "fallback", False))
+        error = str(getattr(self.sink, "_error", ""))
+        return {
+            "sink": self.sink.device_name,
+            "sink_ok": bool(self.sink.ok),
+            "requested_device": requested,
+            "actual_device": actual,
+            "fallback": fallback,
+            "sink_error": error,
+        }
+
     def _status_payload(self) -> dict[str, Any]:
         snapshot = self.state.snapshot()
+        sink_fields = self._sink_fields()
         return {
             "updated_at": round(time.time(), 3),
             "pid": os.getpid(),
             "connected": snapshot["connected"],
             "remote": snapshot["remote"],
             "codec": snapshot["codec"],
+            "rms": snapshot["rms"],
             "buffer_ms": round(float(snapshot["buffer_ms"]), 1),
-            "sink": snapshot["sink"],
-            "sink_ok": snapshot["sink_ok"],
+            **sink_fields,
             "frames": snapshot["frames"],
             "paused": TUNNEL_PAUSE_FLAG.exists(),
         }
@@ -287,12 +315,13 @@ class ServerApp:
         await ws.send(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
     async def _send_status(self, ws: ServerConnection, codec: str) -> None:
+        sink_fields = self._sink_fields()
         await self._send_json(
             ws,
             {
                 "type": "status",
-                "ok": bool(self.sink.ok),
-                "sink": self.sink.device_name,
+                "ok": sink_fields["sink_ok"],
+                **sink_fields,
                 "codec": codec,
             },
         )
@@ -305,19 +334,21 @@ class ServerApp:
         remote = f"{ws.remote_address[0]}:{ws.remote_address[1]}"
         await self._replace_active(ws)
         self.sink.begin_stream()
+        sink_fields = self._sink_fields()
         self.state.update(
             connected=True,
             remote=remote,
             codec="",
             rms=0.0,
             buffer_ms=0.0,
+            **sink_fields,
             frames=0,
             bytes=0,
             last_seq=None,
             started_at=time.time(),
             last_frame_at=None,
             connections=self.state.connections + 1,
-            last_error="" if self.sink.ok else str(getattr(self.sink, "_error", "")),
+            last_error=sink_fields["sink_error"],
         )
         log.info("手机已连接: %s", remote)
         hello_done = False
@@ -411,6 +442,7 @@ class ServerApp:
             ts = payload.get("ts")
             if not isinstance(ts, int):
                 return hello_done, declared_codec
+            sink_fields = self._sink_fields()
             await self._send_json(
                 ws,
                 {
@@ -418,7 +450,8 @@ class ServerApp:
                     "ts": ts,
                     "server_rms": round(float(self.sink.rms), 4),
                     "buffer_ms": int(round(float(self.sink.buffer_ms))),
-                    "sink": self.sink.device_name,
+                    "ok": sink_fields["sink_ok"],
+                    **sink_fields,
                 },
             )
             return hello_done, declared_codec

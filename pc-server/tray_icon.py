@@ -35,6 +35,11 @@ def tray_presentation(
             "title": "FRP 无线麦 · 服务启动失败",
         }
     if not sink_ok:
+        if bool(snapshot.get("fallback")):
+            return {
+                "color": "red",
+                "title": "FRP 无线麦 · 已回退默认声卡（异常）",
+            }
         return {
             "color": "red",
             "title": "FRP 无线麦 · 输出声卡不可用",

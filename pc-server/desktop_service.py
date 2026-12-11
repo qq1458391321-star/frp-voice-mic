@@ -39,11 +39,20 @@ class ServiceController:
         with self._lock:
             if self._app is not None:
                 snapshot = self._app.state.snapshot()
+                sink_fields = getattr(self._app, "_sink_fields", None)
+                if callable(sink_fields):
+                    snapshot.update(sink_fields())
             else:
                 snapshot = {
                     "connected": False,
                     "sink": "",
                     "sink_ok": False,
+                    "requested_device": str(
+                        self.config.get("device_keyword", "CABLE Input")
+                    ),
+                    "actual_device": "",
+                    "fallback": False,
+                    "sink_error": "",
                     "rms": 0.0,
                     "buffer_ms": 0.0,
                     "codec": "",

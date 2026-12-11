@@ -18,6 +18,7 @@ def test_config_first_run_creates_and_persists(tmp_path):
     assert config["port"] == 18765
     assert config["device_keyword"] == "CABLE Input"
     assert config["output_sample_rate"] == 48000
+    assert config["fallback_to_default"] is False
     loaded = json.loads(path.read_text(encoding="utf-8"))
     assert loaded["token"] == config["token"]
     again = load_config(path)
